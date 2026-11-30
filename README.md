@@ -133,6 +133,7 @@ Languages and voices:
 - [tiny-voca-vi](https://github.com/datmt/tiny-voca-vi): Vietnamese, a Northern female voice, with rule-based text to phonemes and a [browser demo](https://huggingface.co/spaces/datmt24/tiny-voca-vi).
 - [slyszeglosy](https://github.com/damaon/slyszeglosy): Polish.
 - [tiny-voca-ru](https://github.com/yilbegan/tiny-voca-ru): Russian, with a [browser demo](https://huggingface.co/spaces/egnch/tiny-voca-ru-demo).
+- [Tiny Vanya](https://huggingface.co/region23/tiny-vanya): Russian and English, with ONNX and Core ML exports and a [browser demo](https://makeitbeta.ru/tinyvanya/).
 - [tiny-voca-gr](https://huggingface.co/ComputationalLinguisticsPlatform/tiny-voca-gr): Modern Greek, a male and a female voice.
 - [mini-voz](https://github.com/ElMariones/mini-voz): Spanish, with a Castilian accent.
 - [tiny-voca-es](https://github.com/stdevMac/tiny-voca): Spanish from Spain, with a browser demo.
