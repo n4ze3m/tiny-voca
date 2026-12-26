@@ -133,6 +133,7 @@ Languages and voices:
 - [tiny-voca-zh](https://github.com/xiaoliukuailiu/tiny-voca-zh): Mandarin Chinese, two voices, trained on synthetic speech only.
 - [tiny-voca-zh](https://github.com/blue-buff/tiny-voca-zh): Chinese, with male (`M`) and female (`F`) voices and a dedicated Chinese text front end.
 - [tiny-voca-vi](https://github.com/datmt/tiny-voca-vi): Vietnamese, a Northern female voice, with rule-based text to phonemes and a [browser demo](https://huggingface.co/spaces/datmt24/tiny-voca-vi).
+- [tiny-voca-id](https://github.com/0xNoramiya/tiny-voca-id): Indonesian, four voices, with its own text front end, an open dataset and a [browser demo](https://kudaliar-tiny-voca-id.static.hf.space/).
 - [slyszeglosy](https://github.com/damaon/slyszeglosy): Polish.
 - [tiny-voca-ru](https://github.com/yilbegan/tiny-voca-ru): Russian, with a [browser demo](https://huggingface.co/spaces/egnch/tiny-voca-ru-demo).
 - [Tiny Vanya](https://huggingface.co/region23/tiny-vanya): Russian and English, with ONNX and Core ML exports and a [browser demo](https://makeitbeta.ru/tinyvanya/).
