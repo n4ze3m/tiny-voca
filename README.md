@@ -57,6 +57,11 @@ python -m tiny_voca.export --checkpoint weights/tiny-voca.pt --output tiny-voca.
 rounding. In ONNX Runtime on a CPU it is about 10% faster on a 3-second
 sentence and 25 to 40% faster on a 10-second one. It needs opset 16 or later.
 
+For long utterances, try `--optimized --attention-tile 64` with the Python
+`onnx` package installed. Each block of 64 frames attends to the full
+utterance. This reduces peak memory for long inputs and can add a little
+overhead on short ones. The input and output formats are the same.
+
 A ready file is in the weights repository as `onnx/model.onnx`. The
 [model card](https://huggingface.co/n4ze3m/tiny-voca) shows how to call it.
 

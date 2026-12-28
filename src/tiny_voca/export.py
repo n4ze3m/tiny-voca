@@ -283,7 +283,11 @@ def example_inputs(length=24):
     return tokens, torch.zeros_like(tokens), torch.tensor([0]), one(1.0), one(0.0), one(1.0)
 
 
-def export(model, path, external_noise=False, opset=17, optimized=False):
+def export(model, path, external_noise=False, opset=17, optimized=False, attention_tile=None):
+    if attention_tile is not None:
+        if not optimized or not 1 <= attention_tile <= model.config.max_frames:
+            raise ValueError("attention_tile requires optimized export and a positive size up to max_frames")
+        from .attention_tiles import tile_attention
     if optimized and opset < 16:
         raise ValueError("the optimized graph needs opset 16 or later (ScatterElements with a reduction)")
     wrapper = Exportable(model, external_noise, optimized).eval()
@@ -297,6 +301,8 @@ def export(model, path, external_noise=False, opset=17, optimized=False):
     with torch.no_grad():
         torch.onnx.export(wrapper, inputs, str(path), input_names=names, output_names=list(OUTPUTS), dynamic_axes=axes,
                           opset_version=opset, do_constant_folding=True, dynamo=False)
+    if attention_tile is not None:
+        tile_attention(path, model.config, attention_tile)
     return path
 
 
@@ -315,12 +321,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--external-noise", action="store_true", help="Take the noise signal as an input (for exact comparisons)")
     parser.add_argument("--optimized", action="store_true", help="Same audio, smaller and faster graph (see Exportable)")
+    parser.add_argument("--attention-tile", type=int, metavar="FRAMES",
+                        help="With --optimized, process this many frame queries at a time to reduce peak memory")
     parser.add_argument("--opset", type=int, default=17)
     args = parser.parse_args()
     match_frontend(args.checkpoint)
     model = load_model(args.checkpoint, "cpu")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    export(model, args.output, args.external_noise, args.opset, args.optimized)
+    export(model, args.output, args.external_noise, args.opset, args.optimized, args.attention_tile)
     args.output.with_suffix(".json").write_text(json.dumps(metadata(model, args.checkpoint), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {args.output} ({args.output.stat().st_size / 1e6:.1f} MB) and {args.output.with_suffix('.json').name}")
 

@@ -6,7 +6,9 @@ import numpy as np
 import torch
 from test_export import small_model, utterance
 
+from tiny_voca.config import Config
 from tiny_voca.export import Exportable, _FrameOwners, export
+from tiny_voca.model import TinyVoca
 
 
 class OptimizedExportTest(unittest.TestCase):
@@ -65,6 +67,49 @@ class OptimizedExportTest(unittest.TestCase):
     def test_optimized_needs_opset_16(self):
         with self.assertRaises(ValueError):
             export(small_model(), "unused.onnx", optimized=True, opset=15)
+
+    def test_attention_tile_options(self):
+        model = small_model()
+        for size in (0, -1, model.config.max_frames + 1):
+            with self.assertRaises(ValueError):
+                export(model, "unused.onnx", optimized=True, attention_tile=size)
+        with self.assertRaises(ValueError):
+            export(model, "unused.onnx", attention_tile=64)
+
+    def test_attention_tiles_keep_full_context(self):
+        try:
+            import onnx
+            import onnxruntime as ort
+        except ImportError:
+            self.skipTest("onnx and onnxruntime are required")
+        torch.manual_seed(9)
+        config = Config(channels=64, heads=2, feedforward=128, predictor_channels=32,
+                        encoder_layers=1, prosody_layers=1, acoustic_layers=2)
+        model = TinyVoca(config).eval()
+        # Pin one frame per token so the tests exercise exact tile boundaries.
+        torch.nn.init.zeros_(model.duration.out.weight)
+        torch.nn.init.constant_(model.duration.out.bias, 0.5)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [export(model, root / f"{tile}.onnx", optimized=True, external_noise=True,
+                            attention_tile=tile) for tile in (None, 64)]
+            tiled = onnx.load(paths[1])
+            onnx.checker.check_model(tiled)
+            self.assertEqual(sum(n.op_type == "Loop" for n in tiled.graph.node), 3)
+            sessions = [ort.InferenceSession(str(p), options, providers=["CPUExecutionProvider"]) for p in paths]
+            noise = np.random.default_rng(5).standard_normal((1, 200000), dtype=np.float32)
+            for length in (1, 63, 64, 65, 127, 128, 129):
+                ids, stress = utterance(length)
+                feed = {"tokens": ids.numpy(), "stress": stress.numpy(), "voice": np.array([1]),
+                        "speed": np.array([1.0], dtype=np.float32), "pitch_shift": np.array([0.0], dtype=np.float32),
+                        "pitch_range": np.array([1.0], dtype=np.float32), "noise": noise}
+                (a, da), (b, db) = [s.run(None, feed) for s in sessions]
+                self.assertEqual(da.sum(), length)
+                np.testing.assert_array_equal(da, db)
+                self.assertEqual(a.shape, b.shape)
+                self.assertLess(np.linalg.norm(a - b), 1e-5 * np.linalg.norm(a))
 
 
 if __name__ == "__main__":
