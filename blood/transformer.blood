@@ -1,0 +1,110 @@
+namespace voca
+
+priv fn add(mut x: Vec<f64>, y: [f64]) {
+    for i in 0..x.len() { x[i] = single(x[i] + y[i]) }
+}
+
+priv fn gelu(mut x: Vec<f64>, table: [f64]) {
+    for i in 0..x.len() {
+        if x[i] < 8.0 {
+            let p = (std.num.max(x[i], -8.0) + 8.0) * 4096.0
+            let j = std.f64.floor(p).to_u64()
+            x[i] = single(table[j] + (p - j.to_f64()) * (table[j + 1] - table[j]))
+        }
+    }
+}
+
+priv fn convolution(x: [f64], model: [Vec<f64>], at: u64, inputs: u64, depthwise: bool) -> Vec<f64> {
+    let rows = x.len() / inputs
+    let outputs = model[at + 1].len()
+    let width: u64 = if depthwise { 1 } else { inputs }
+    let taps = model[at].len() / (outputs * width)
+    let reach = taps / 2
+    let y: Vec<f64> = Vec.filled(rows * outputs, 0.0)
+    for t in 0..rows {
+        for o in 0..outputs {
+            let sum = model[at + 1][o]
+            for k in 0..taps {
+                if t + k >= reach && t + k < rows + reach {
+                    let row = (t + k - reach) * inputs
+                    if depthwise {
+                        sum += model[at][o * taps + k] * x[row + o]
+                    } else {
+                        for i in 0..inputs {
+                            sum += model[at][(o * inputs + i) * taps + k] * x[row + i]
+                        }
+                    }
+                }
+            }
+            y[t * outputs + o] = single(sum)
+        }
+    }
+    y
+}
+
+priv fn attention(qkv: [f64], turn: [f64]) -> Vec<f64> {
+    let rows = qkv.len() / 576
+    let mixed: Vec<f64> = Vec.filled(rows * 192, 0.0)
+    let zero: Vec<f64> = Vec.filled(std.num.max(rows, 48), 0.0)
+    let queries: Vec<f64> = Vec.filled(rows * 48, 0.0)
+    let keys = queries.clone()
+    let values = queries.clone()
+    let scale = 1.0 / std.f64.sqrt(48.0)
+    for h in 0..4 {
+        for t in 0..rows {
+            let q = t * 576 + h * 48
+            let k = q + 192
+            for pair in 0..24 {
+                let i = pair * 2
+                let j = t * 48 + i
+                let c = turn[j]
+                let s = turn[j + 1]
+                queries[j] = single(qkv[q + i] * c - qkv[q + i + 1] * s)
+                queries[j + 1] = single(qkv[q + i] * s + qkv[q + i + 1] * c)
+                keys[j] = single(qkv[k + i] * c - qkv[k + i + 1] * s)
+                keys[j + 1] = single(qkv[k + i] * s + qkv[k + i + 1] * c)
+            }
+            for i in 0..48 { values[i * rows + t] = qkv[k + 192 + i] }
+        }
+        let scores = multiply(queries, keys, zero, 48, rows)
+        for t in 0..rows {
+            let r = t * rows
+            let top = scores[r]
+            let total: f64 = 0.0
+            for j in 0..rows { top = std.num.max(top, scores[r + j]) }
+            for j in 0..rows {
+                let v = std.f64.exp((scores[r + j] - top) * scale)
+                total += v
+                scores[r + j] = single(v)
+            }
+            for j in 0..rows { scores[r + j] = single(scores[r + j] / total) }
+        }
+        let mix = multiply(scores, values, zero, rows, 48)
+        for t in 0..rows {
+            for i in 0..48 { mixed[t * 192 + h * 48 + i] = mix[t * 48 + i] }
+        }
+    }
+    mixed
+}
+
+priv fn stack(move x: Vec<f64>, model: [Vec<f64>], start: u64, layers: u64, table: [f64]) -> Vec<f64> {
+    let turn: Vec<f64> = Vec.filled(x.len() / 4, 0.0)
+    for t in 0..(x.len() / 192) {
+        for pair in 0..24 {
+            let i = pair * 2
+            let angle = t.to_f64() / std.f64.pow(10000.0, i.to_f64() / 48.0)
+            turn[t * 48 + i] = std.f64.cos(angle)
+            turn[t * 48 + i + 1] = std.f64.sin(angle)
+        }
+    }
+    for layer_index in 0..layers {
+        let at = start + layer_index * 14
+        let qkv = linear(norm(x, model, at), model, at + 2)
+        add(mut x, linear(attention(qkv, turn), model, at + 4))
+        let near = convolution(norm(x, model, at + 6), model, at + 8, 192, true)
+        let wide = linear(near, model, at + 10)
+        gelu(mut wide, table)
+        add(mut x, linear(wide, model, at + 12))
+    }
+    norm(x, model, start + layers * 14)
+}

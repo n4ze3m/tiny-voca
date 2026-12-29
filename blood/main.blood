@@ -1,0 +1,104 @@
+namespace voca
+
+// Tensor indices follow the v1 packing order in run.mjs.
+priv fn synthesize(model: [Vec<f64>], table: [f64], request: [u8]) -> Vec<f64> {
+    let voice = request[0].to_u64() * 192
+    let seed = std.bytes.load_u32_le(request, 1)
+    let count = (request.len() - 5) / 3
+    let x: Vec<f64> = Vec.filled(count * 192, 0.0)
+    for n in 0..count {
+        let id = request[5 + 3 * n].to_u64()
+        let stress = request[6 + 3 * n].to_u64()
+        for i in 0..192 {
+            x[n * 192 + i] = single(model[0][id * 192 + i] + model[1][stress * 192 + i] + model[2][voice + i])
+        }
+    }
+    let hidden = stack(move x, model, 4, 4, table)
+    let first = convolution(hidden, model, 62, 192, false)
+    gelu(mut first, table)
+    let second = convolution(norm(first, model, 64), model, 66, 128, false)
+    gelu(mut second, table)
+    let duration = linear(norm(second, model, 68), model, 70)
+    let owner: Vec<u64> = []
+    let place: Vec<f64> = []
+    for n in 0..count {
+        if request[7 + 3 * n] != 1 || duration[2 * n + 1] > 0.0 {
+            let length = single(std.f64.expm1(std.num.clamp(duration[2 * n], 0.0, std.f64.log1p(400.0))))
+            let frames = std.num.max(std.f64.round_ties_even(length).to_u64(), 1)
+            for k in 0..frames {
+                owner.push(n)
+                let p = (k.to_f64() + 0.5) / frames.to_f64()
+                place.push(single(p))
+                place.push(single(1.0 - p))
+                place.push(single(std.f64.log1p(frames.to_f64()) / 4.0))
+            }
+        }
+    }
+    assert owner.len() > 0 && owner.len() <= 3000
+    let positions = linear(place, model, 72)
+    for t in 0..owner.len() {
+        for i in 0..192 {
+            let offset = hidden[owner[t] * 192 + i] + model[3][voice + i]
+            positions[t * 192 + i] = single(positions[t * 192 + i] + offset)
+        }
+    }
+    let melody = stack(move positions, model, 74, 2, table)
+    let prosody = linear(melody, model, 104)
+    let f0: Vec<f64> = []
+    for t in 0..owner.len() {
+        let pitch = prosody[3 * t]
+        f0.push(single(std.num.clamp(200.0 * std.f64.exp(pitch), 50.0, 600.0)))
+        prosody[3 * t] = std.num.clamp(pitch, -2.0, 1.5)
+        let voiced = request[7 + 3 * owner[t]] == 2 || prosody[3 * t + 1] > 0.0
+        prosody[3 * t + 1] = if voiced { 1.0 } else { 0.0 }
+        prosody[3 * t + 2] = std.num.clamp(prosody[3 * t + 2], -4.5, 3.0)
+    }
+    let told = linear(prosody, model, 106)
+    add(mut told, melody)
+    let acoustic = stack(move told, model, 108, 5, table)
+    let audio = filtered(pulses(f0), linear(acoustic, model, 180), true)
+    add(mut audio, filtered(noise(audio.len(), seed), linear(acoustic, model, 182), false))
+    audio
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let data = std.sys.Fs.read(args[0])?
+    let model: Vec<Vec<f64>> = []
+    let pos: u64 = 0
+    for _ in 0..184 {
+        let size = std.bytes.load_u32_le(data, pos).to_u64()
+        pos += 4
+        let tensor: Vec<f64> = Vec.filled(size, 0.0)
+        for i in 0..size {
+            tensor[i] = std.f32.from_bits(std.bytes.load_u32_le(data, pos)).to_f64()
+            pos += 4
+        }
+        model.push(move tensor)
+    }
+    let table: Vec<f64> = []
+    for i in 0..65537 {
+        let x = i.to_f64() / 4096.0 - 8.0
+        table.push(0.5 * x * (1.0 + std.f64.erf(x / std.f64.sqrt(2.0))))
+    }
+    let runs = data[pos].to_u64()
+    pos += 1
+    let output: Vec<u8> = []
+    while pos < data.len() {
+        let size = std.bytes.load_u32_le(data, pos).to_u64()
+        pos += 4
+        let request = data.slice(pos, pos + size)
+        pos += size
+        for run in 0..runs {
+            let started = std.sys.Clock.now()
+            let audio = synthesize(model, table, request)
+            let elapsed = std.sys.Clock.now() - started
+            std.sys.Stdio.write_out("$elapsed\n")?
+            if run + 1 == runs {
+                output.push_u32_le(audio.len().to_u32())
+                for sample in audio { output.push_u32_le(std.f32.to_bits(sample.to_f32())) }
+            }
+        }
+    }
+    std.sys.Fs.write(args[1], output)?
+}

@@ -1,0 +1,168 @@
+namespace voca
+
+priv const TAU: f64 = 6.283185307179586
+
+@overflow(wrap)
+priv fn uniform(mut state: u32) -> f64 {
+    state += 0x6D2B79F5
+    let z = (state ^ (state >> 15)) * (state | 1)
+    z = z ^ (z + (z ^ (z >> 7)) * (z | 61))
+    (z ^ (z >> 14)).to_f64() / 4294967296.0
+}
+
+priv fn noise(count: u64, seed: u32) -> Vec<f64> {
+    let state = seed.wrapping_add(0x9E3779B9)
+    let out: Vec<f64> = Vec.filled(count, 0.0)
+    for i in 0..(count / 2) {
+        let radius = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - uniform(mut state)))
+        let angle = TAU * uniform(mut state)
+        out[2 * i] = single(radius * std.f64.cos(angle))
+        out[2 * i + 1] = single(radius * std.f64.sin(angle))
+    }
+    out
+}
+
+priv fn pulses(f0: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(f0.len() * 256, 0.0)
+    let turns: f64 = 0.0
+    for t in 0..f0.len() {
+        let a = std.f64.ln(f0[t])
+        let b = std.f64.ln(f0[std.num.min(t + 1, f0.len() - 1)])
+        for j in 0..256 {
+            let p = j.to_f64() / 256.0
+            let hz = std.f64.exp(a * (1.0 - p) + b * p)
+            turns += hz / 24000.0
+            let theta = TAU * turns - TAU * std.f64.floor(turns)
+            let harmonics = 11280.0 / hz
+            let whole = std.f64.floor(harmonics)
+            let below = 2.0 * std.f64.sin(theta / 2.0)
+            let core = if std.f64.abs(below) < 0.0000001 { whole } else {
+                std.f64.sin((whole + 0.5) * theta) / below - 0.5
+            }
+            let edge = (harmonics - whole) * std.f64.cos((whole + 1.0) * theta)
+            out[t * 256 + j] = single((core + edge) * std.f64.sqrt(2.0 / harmonics))
+        }
+    }
+    out
+}
+
+priv fn fft(mut re: Vec<f64>, mut im: Vec<f64>, cosines: [f64], sines: [f64]) {
+    let size = re.len()
+    let j: u64 = 0
+    for i in 1..size {
+        let bit = size / 2
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit /= 2
+        }
+        j = j ^ bit
+        if i < j {
+            let a = re[i]
+            let b = im[i]
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let span: u64 = 2
+    while span <= size {
+        for k in 0..(span / 2) {
+            let c = cosines[k * size / span]
+            let s = sines[k * size / span]
+            let a = k
+            while a < size {
+                let b = a + span / 2
+                let x = re[b] * c - im[b] * s
+                let y = re[b] * s + im[b] * c
+                re[b] = re[a] - x
+                im[b] = im[a] - y
+                re[a] += x
+                im[a] += y
+                a += span
+            }
+        }
+        span *= 2
+    }
+}
+
+priv fn filtered(source: [f64], params: [f64], harmonic: bool) -> Vec<f64> {
+    let size: u64 = if harmonic { 512 } else { 256 }
+    let half = size / 2
+    let hop = size / 4
+    let steps = 256 / hop
+    let frames = source.len() / 256
+    let width = params.len() / frames
+    let window: Vec<f64> = Vec.filled(size, 0.0)
+    let cosines = window.clone()
+    let sines = window.clone()
+    let re = window.clone()
+    let im = window.clone()
+    let cr = window.clone()
+    let ci = window.clone()
+    let sum: Vec<f64> = Vec.filled(source.len() + 3 * hop + size, 0.0)
+    let weight = sum.clone()
+    for n in 0..size {
+        let angle = -TAU * n.to_f64() / size.to_f64()
+        cosines[n] = std.f64.cos(angle)
+        sines[n] = std.f64.sin(angle)
+        window[n] = 0.5 - 0.5 * cosines[n]
+    }
+    for f in 0..(frames * steps + 3) {
+        for n in 0..size {
+            let at = f * hop + n
+            re[n] = if at >= half && at < source.len() + half { source[at - half] * window[n] } else { 0.0 }
+            im[n] = 0.0
+            cr[n] = 0.0
+            ci[n] = 0.0
+        }
+        fft(mut re, mut im, cosines, sines)
+        let sub = std.num.min(f, frames * steps - 1)
+        let here = sub / steps * width
+        let next = std.num.min((sub + 1) / steps, frames - 1) * width
+        for i in 0..(width - steps) {
+            let v = if harmonic { 0.5 * (params[here + i] + params[next + i]) } else { params[here + i] }
+            let index = if i >= 80 { i - 79 } else { i }
+            let lift = if index == 0 { 2.0 } else { 1.0 / (1.0 + index.to_f64() / 4.0) }
+            let dest = if i >= 80 { size - index } else { i }
+            cr[dest] = v * lift
+        }
+        cr[0] += params[here + width - steps + sub % steps]
+        fft(mut cr, mut ci, cosines, sines)
+        for k in 0..=half {
+            let gain = std.f64.exp(std.num.clamp(cr[k], -14.0, 6.0))
+            let c = gain * std.f64.cos(ci[k])
+            let s = gain * std.f64.sin(ci[k])
+            let a = re[k]
+            let b = im[k]
+            re[k] = a * c - b * s
+            im[k] = -(a * s + b * c)
+            if k > 0 && k < half {
+                re[size - k] = re[k]
+                im[size - k] = -im[k]
+            }
+        }
+        fft(mut re, mut im, cosines, sines)
+        for n in 0..size {
+            sum[f * hop + n] += re[n] / size.to_f64() * window[n]
+            weight[f * hop + n] += window[n] * window[n]
+        }
+    }
+    let out: Vec<f64> = Vec.filled(source.len(), 0.0)
+    for i in 0..source.len() { out[i] = single(sum[i + half] / weight[i + half]) }
+    out
+}
+
+test "zero cepstrum passes white noise unchanged" {
+    let x = noise(512, 0)
+    let params: Vec<f64> = Vec.filled(72, 0.0)
+    assert filtered(x, params, false) == x
+}
+
+test "seed zero matches gaussianNoise in JavaScript" {
+    let x = noise(4, 0)
+    assert x[0] == 0.7417653799057007
+    assert x[1] == 0.5821447968482971
+    assert x[2] == 1.3048696517944336
+    assert x[3] == -0.739569902420044
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "voca"
+    version: "0.1.0"
+    entry: "voca.main"
+}

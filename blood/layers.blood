@@ -1,0 +1,72 @@
+namespace voca
+
+// Keep the same float32 rounding boundaries as the JS typed arrays.
+priv fn single(x: f64) -> f64 {
+    x.to_f32().to_f64()
+}
+
+// Compute eight time steps together. Each lane accumulates in input order.
+priv fn multiply(x: [f64], w: [f64], bias: [f64], inputs: u64, outputs: u64) -> Vec<f64> {
+    let rows = x.len() / inputs
+    let y: Vec<f64> = Vec.filled(rows * outputs, 0.0)
+    let packed: Vec<f64> = Vec.filled(inputs * 8, 0.0)
+    for group in 0..((rows + 7) / 8) {
+        let start = group * 8
+        let count = std.num.min(rows - start, 8)
+        for j in 0..count {
+            for i in 0..inputs {
+                packed[i * 8 + j] = x[(start + j) * inputs + i]
+            }
+        }
+        for o in 0..outputs {
+            let a = std.simd.f64x4.splat(bias[o])
+            let b = std.simd.f64x4.splat(bias[o])
+            for i in 0..inputs {
+                let v = std.simd.f64x4.splat(w[o * inputs + i])
+                a = std.simd.f64x4.add(a, std.simd.f64x4.mul(v, std.simd.f64x4.load_slice(packed, i * 8)))
+                b = std.simd.f64x4.add(b, std.simd.f64x4.mul(v, std.simd.f64x4.load_slice(packed, i * 8 + 4)))
+            }
+            for j in 0..count {
+                let value = if j < 4 { std.simd.f64x4.lane(a, j) } else { std.simd.f64x4.lane(b, j - 4) }
+                y[(start + j) * outputs + o] = single(value)
+            }
+        }
+    }
+    y
+}
+
+priv fn linear(x: [f64], model: [Vec<f64>], at: u64) -> Vec<f64> {
+    let outputs = model[at + 1].len()
+    multiply(x, model[at], model[at + 1], model[at].len() / outputs, outputs)
+}
+
+priv fn norm(x: [f64], model: [Vec<f64>], at: u64) -> Vec<f64> {
+    let width = model[at].len()
+    let y: Vec<f64> = Vec.filled(x.len(), 0.0)
+    for t in 0..(x.len() / width) {
+        let r = t * width
+        let mean: f64 = 0.0
+        let spread: f64 = 0.0
+        for i in 0..width { mean += x[r + i] }
+        mean /= width.to_f64()
+        for i in 0..width {
+            let d = x[r + i] - mean
+            spread += d * d
+        }
+        let scale = 1.0 / std.f64.sqrt(spread / width.to_f64() + 0.00001)
+        for i in 0..width {
+            y[r + i] = single((x[r + i] - mean) * scale * model[at][i] + model[at + 1][i])
+        }
+    }
+    y
+}
+
+test "multiply handles partial groups and odd widths" {
+    let x: Vec<f64> = []
+    for i in 0..18 { x.push(i.to_f64()) }
+    let w: Vec<f64> = [1.0, 2.0]
+    let bias: Vec<f64> = [0.5]
+    let y = multiply(x, w, bias, 2, 1)
+    assert y.len() == 9
+    for i in 0..9 { assert y[i] == 6.0 * i.to_f64() + 2.5 }
+}
